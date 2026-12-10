@@ -150,11 +150,21 @@ def write_post(story: dict) -> str:
     client = anthropic.Anthropic()
     msg = client.messages.create(
         model=os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5"),
-        max_tokens=400,
+        max_tokens=1024,
         messages=[{"role": "user", "content": PROMPT.format(**story)}],
     )
-    text = "".join(b.text for b in msg.content if b.type == "text").strip()
+    text = "".join(getattr(b, "text", "") for b in msg.content if b.type == "text").strip()
+    if not text:
+        print(f"[warn] Claude returned no text (stop_reason={msg.stop_reason}, "
+              f"blocks={[b.type for b in msg.content]})")
     return text[:MAX_CHARS]
+
+
+def check(r: requests.Response, step: str) -> dict:
+    if not r.ok:
+        print(f"[error] Threads {step} failed ({r.status_code}): {r.text}")
+        r.raise_for_status()
+    return r.json()
 
 
 # ---------------------------------------------------------------- threads --
@@ -166,8 +176,7 @@ def publish(text: str, link: str) -> str:
     if link:
         params["link_attachment"] = link
     r = requests.post(f"{THREADS_API}/{user_id}/threads", data=params, timeout=30)
-    r.raise_for_status()
-    creation_id = r.json()["id"]
+    creation_id = check(r, "create")["id"]
 
     time.sleep(5)  # Meta recommends a short wait before publishing
     r = requests.post(
@@ -175,8 +184,7 @@ def publish(text: str, link: str) -> str:
         data={"creation_id": creation_id, "access_token": token},
         timeout=30,
     )
-    r.raise_for_status()
-    return r.json()["id"]
+    return check(r, "publish")["id"]
 
 
 # ---------------------------------------------------------------- main -----
@@ -189,9 +197,15 @@ def main() -> int:
         print("[info] nothing new to post")
         return 0
 
-    story = candidates[0]
-    print(f"[info] picked ({story['coverage']} outlets): {story['title']} — {story['source']}")
-    text = write_post(story)
+    text, story = "", None
+    for story in candidates[:3]:  # try up to 3 stories if Claude returns nothing
+        print(f"[info] picked ({story['coverage']} outlets): {story['title']} — {story['source']}")
+        text = write_post(story)
+        if text:
+            break
+    if not text:
+        print("[error] could not write a post for any story")
+        return 1
     print("----- POST -----\n" + text + f"\n[link] {story['link']}\n----------------")
 
     if dry:
