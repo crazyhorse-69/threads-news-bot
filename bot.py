@@ -37,7 +37,36 @@ FEEDS = [
     "https://feeds.npr.org/1001/rss.xml",
     "https://www.france24.com/en/rss",
     "https://feeds.skynews.com/feeds/rss/world.xml",
+    # debate-friendly topics: tech, AI, money, sport, culture
+    "https://feeds.bbci.co.uk/news/technology/rss.xml",
+    "https://feeds.bbci.co.uk/news/business/rss.xml",
+    "https://www.theguardian.com/technology/rss",
+    "https://www.theverge.com/rss/index.xml",
+    "https://techcrunch.com/feed/",
+    "https://rss.nytimes.com/services/xml/rss/nyt/Technology.xml",
+    "https://rss.nytimes.com/services/xml/rss/nyt/Business.xml",
+    "https://feeds.bbci.co.uk/sport/rss.xml",
+    "https://feeds.bbci.co.uk/news/entertainment_and_arts/rss.xml",
 ]
+
+# Stories with these words spark opinions and replies -> boosted
+DEBATE_WORDS = set("""
+ai chatgpt openai anthropic claude google apple iphone microsoft meta tesla musk spacex nvidia
+amazon netflix tiktok youtube spotify robot robots jobs job salary salaries wages layoffs
+hiring remote work office rent housing prices price inflation taxes tax billionaire
+billionaires crypto bitcoin ban banned bans law study scientists school students university
+college phone phones social media kids sleep coffee diet health climate electric car cars
+nfl nba fifa football soccer olympics messi ronaldo lebron oscars grammys movie film
+music album taylor swift streaming games gaming nintendo playstation xbox privacy
+""".split())
+
+# Tragedies get views but few follows/replies -> pushed down
+TRAGEDY_WORDS = set("""
+killed kills killing dead death deaths die dies died shooting shot gunman stabbing stabbed
+murder murdered attack attacks bombing bomb massacre victims victim injured wounded crash
+""".split())
+
+FRESH_HOURS = 2   # only stories younger than this may be called "BREAKING"
 
 MAX_AGE_HOURS = 12          # ignore stories older than this
 STATE_FILE = Path(__file__).parent / "posted.json"
@@ -100,8 +129,17 @@ def score_stories(stories: list[dict]) -> list[dict]:
             if overlap >= 2:
                 outlets.add(o["source"])
         age_h = (now - s["published"]) / 3600
+        text_words = keywords(s["title"] + " " + s["summary"])
+        debate = len(text_words & DEBATE_WORDS)
+        tragedy = len(text_words & TRAGEDY_WORDS)
         s["coverage"] = len(outlets)
-        s["score"] = len(outlets) * 10 + max(0, MAX_AGE_HOURS - age_h)
+        s["age_h"] = age_h
+        s["score"] = (
+            min(len(outlets), 4) * 6          # trending across outlets (capped)
+            + min(debate, 3) * 8              # sparks opinions
+            - min(tragedy, 2) * 12            # tragedies pushed down
+            + max(0, MAX_AGE_HOURS - age_h)   # freshness
+        )
     return sorted(stories, key=lambda s: s["score"], reverse=True)
 
 
@@ -127,23 +165,41 @@ def already_posted(story: dict, state: list[dict]) -> bool:
 
 
 # ---------------------------------------------------------------- writing --
-PROMPT = """You write posts for a fast, trustworthy news account on Threads.
+PROMPT = """You write for @theaskdaily on Threads: an account that turns the day's news into
+one sharp question people can't resist answering.
 
-Write ONE Threads post about this story:
-
+Story:
 Headline: {title}
 Source: {source}
 Summary: {summary}
+Published: {age} ago
+
+Write ONE Threads post in this format:
+1. FIRST LINE = the question. An opinion question with no right answer that almost anyone
+   can reply to in a few words (e.g. "Would you...", "Is it fair that...", "Should..."). Not trivia,
+   not a yes/no about facts. Make it specific to this story, not generic.
+2. Blank line, then 1-3 short lines of context: what happened, in plain words.
+3. Optionally a last short line inviting replies (vary it, don't always use the same phrase).
 
 Rules:
 - Use ONLY facts stated above. Never invent numbers, quotes, names or details. If unsure, stay general.
-- Open with a strong hook line (breaking-news energy, but no clickbait lies).
-- Then 1-3 short lines explaining what happened and why it matters.
-- End with a short question to spark replies.
-- Plain text, short lines, max 1 emoji, max 1 hashtag. No links (the link is attached separately).
+- {breaking_rule}
+- If the story involves deaths or violence, keep the question respectful and serious; never flippant.
+- Plain text, short lines, max 1 emoji, exactly 1 hashtag as a topic tag at the very end.
+- No links (the link is attached separately).
 - Under 400 characters total. Write in English.
 
 Return only the post text."""
+
+
+def prompt_for(story: dict) -> str:
+    age_h = story.get("age_h", 99)
+    age = f"{int(age_h * 60)} minutes" if age_h < 1 else f"{age_h:.0f} hours"
+    if age_h < FRESH_HOURS:
+        rule = 'This is fresh news: you MAY put "BREAKING:" at the start of the context line.'
+    else:
+        rule = 'This is NOT fresh: never use "BREAKING", "JUST IN" or similar urgency words.'
+    return PROMPT.format(age=age, breaking_rule=rule, **story)
 
 
 def write_post(story: dict) -> str:
@@ -151,7 +207,7 @@ def write_post(story: dict) -> str:
     msg = client.messages.create(
         model=os.getenv("CLAUDE_MODEL", "claude-sonnet-5-5"),
         max_tokens=1024,
-        messages=[{"role": "user", "content": PROMPT.format(**story)}],
+        messages=[{"role": "user", "content": prompt_for(story)}],
     )
     text = "".join(getattr(b, "text", "") for b in msg.content if b.type == "text").strip()
     if not text:
