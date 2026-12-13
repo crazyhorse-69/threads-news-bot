@@ -64,7 +64,17 @@ music album taylor swift streaming games gaming nintendo playstation xbox privac
 TRAGEDY_WORDS = set("""
 killed kills killing dead death deaths die dies died shooting shot gunman stabbing stabbed
 murder murdered attack attacks bombing bomb massacre victims victim injured wounded crash
+injuring injures blast blasts explosion explosions explosive explosives deadly survivors
+survivor fire fires earthquake flood floods disaster tragedy hostage hostages funeral mourn
 """.split())
+
+# Capitalised words that don't identify a story on their own
+COMMON_NAMES = set("""
+the a an breaking live watch video how why what who new after us uk eu un
+monda tuesd wedne thurs frida satur sunda januar februa march april may june july august
+septem octobe novemb decemb mr mrs ms dr
+""".split())
+COMMON_NAMES |= {w[:5] for w in COMMON_NAMES}
 
 FRESH_HOURS = 2   # only stories younger than this may be called "BREAKING"
 
@@ -81,6 +91,25 @@ would could can may might not no than then up down out more most what who why ho
 
 
 # ---------------------------------------------------------------- news -----
+def names(title: str, summary: str = "") -> set[str]:
+    """Proper nouns (places, people, companies), cut to 5 letters so Serbia == Serbian.
+    The first word of each sentence is skipped (it's capitalised anyway), and Title-Case
+    headlines (NYT style) are ignored because every word is capitalised there."""
+    words = re.findall(r"[A-Za-z][a-zA-Z'-]+", title)
+    title_case = words and sum(w[0].isupper() for w in words) / len(words) > 0.6
+    texts = ([] if title_case else [title]) + [summary]
+    out = set()
+    for text in texts:
+        for sentence in re.split(r"(?<=[.!?])\s+", text):
+            toks = re.findall(r"[A-Za-z][a-zA-Z'’-]+", sentence)
+            for w in toks[1:]:
+                if w[0].isupper() and len(w) > 2:
+                    w = re.sub(r"['’]s$", "", w.lower())
+                    if w[:5] not in COMMON_NAMES and w not in STOPWORDS:
+                        out.add(w[:5])
+    return out
+
+
 def keywords(title: str) -> set[str]:
     words = re.findall(r"[a-zA-Z][a-zA-Z'-]{2,}", title.lower())
     return {w for w in words if w not in STOPWORDS}
@@ -112,6 +141,7 @@ def fetch_stories() -> list[dict]:
                 "source": source,
                 "published": published,
                 "kw": keywords(title),
+                "names": names(title, summary),
             })
     print(f"[info] fetched {len(stories)} recent stories from {len(FEEDS)} feeds")
     return stories
@@ -158,8 +188,17 @@ def already_posted(story: dict, state: list[dict]) -> bool:
     for p in state:
         if p["link"] == story["link"]:
             return True
-        # same topic covered recently (keyword overlap with a post from the last 24h)
-        if time.time() - p["ts"] < 24 * 3600 and len(story["kw"] & set(p["kw"])) >= 3:
+        age = time.time() - p["ts"]
+        if age > 48 * 3600:
+            continue
+        shared_kw = len(story["kw"] & set(p["kw"]))
+        p_names = set(p.get("names") or names(p.get("title", "")))
+        shared_names = story["names"] & p_names
+        # same story/topic in the last 48h: same people/places, or very similar headline
+        if shared_kw >= 3 or (shared_names and shared_kw >= 1) or len(shared_names) >= 2:
+            return True
+        # in the last 24h, any shared place/person is enough (stops 5 posts on one event)
+        if age < 24 * 3600 and shared_names:
             return True
     return False
 
@@ -274,6 +313,7 @@ def main() -> int:
         "link": story["link"],
         "title": story["title"],
         "kw": sorted(story["kw"]),
+        "names": sorted(story["names"]),
         "ts": time.time(),
         "post_id": post_id,
         "at": datetime.now(timezone.utc).isoformat(),
