@@ -285,5 +285,26 @@
     "ts": 1797366703.4407742,
     "post_id": "18138209092743451",
     "at": "2026-12-15T20:31:43.440777+00:00"
+  },
+  {
+    "link": "https://www.nytimes.com/2026/12/14/technology/microsoft-azure-outage-meta-instagram-down.html",
+    "title": "Microsoft Outage Affects Cloud Services, a Month After Major Disruption",
+    "kw": [
+      "affects",
+      "cloud",
+      "disruption",
+      "major",
+      "microsoft",
+      "month",
+      "outage",
+      "services"
+    ],
+    "names": [
+      "azure",
+      "micro"
+    ],
+    "ts": 1797372826.7598186,
+    "post_id": "18105516656648779",
+    "at": "2026-12-15T22:13:46.759822+00:00"
   }
 ]
